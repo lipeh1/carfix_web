@@ -17,12 +17,13 @@ import { useConfirm } from '@/components/mobile/ConfirmProvider'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
-import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
-import { Label } from '@/components/ui/label'
+import PaymentSheet, { paymentDraftKey } from '@/components/PaymentSheet'
+import SettlementAmounts from '@/components/SettlementAmounts'
+import { loadDraft } from '@/lib/draft'
 import {
   getOrder, updateOrderStatus, addRepairLog,
   addAdditionalItem, confirmAdditionalItem, createQualityCheck,
-  createSettlement, addPayment, deliverOrder, updateCheckin
+  createSettlement, deliverOrder, updateCheckin
 } from '@/lib/api'
 import type { WorkOrder, AdditionalItem } from '@/lib/types'
 import { fenToYuan, yuanToFen } from '@/lib/money'
@@ -39,9 +40,12 @@ interface ActionButton {
 
 export default function OrderDetailPage() {
   const { id } = useParams<{ id: string }>()
+  return <OrderDetail key={id} orderId={Number(id)} />
+}
+
+function OrderDetail({ orderId }: { orderId: number }) {
   const router = useRouter()
   const confirm = useConfirm()
-  const orderId = Number(id)
 
   // 工单数据
   const [order, setOrder] = useState<WorkOrder | null>(null)
@@ -51,7 +55,8 @@ export default function OrderDetailPage() {
   const [showEditCheckin, setShowEditCheckin] = useState(false)
   const [showLogPopup, setShowLogPopup] = useState(false)
   const [showAdditionalPopup, setShowAdditionalPopup] = useState(false)
-  const [showPaymentPopup, setShowPaymentPopup] = useState(false)
+  const [pendingPayment, setPendingPayment] = useState(() => !!loadDraft(paymentDraftKey(orderId)))
+  const [showPaymentPopup, setShowPaymentPopup] = useState(pendingPayment)
   const [showDeliverPopup, setShowDeliverPopup] = useState(false)
 
   // 表单与防重复提交状态
@@ -60,8 +65,6 @@ export default function OrderDetailPage() {
   const [logContent, setLogContent] = useState('')
   const [additionalForm, setAdditionalForm] = useState({ name: '', amount: '', reason: '' })
   const [addingItem, setAddingItem] = useState(false)
-  const [paymentForm, setPaymentForm] = useState({ amount: '', method: 'cash' })
-  const [paying, setPaying] = useState(false)
   const [deliverMileage, setDeliverMileage] = useState('')
   const [delivering, setDelivering] = useState(false)
 
@@ -86,9 +89,9 @@ export default function OrderDetailPage() {
   const canProcessAdditional = ['repairing', 'pending_quality_check'].includes(order?.status ?? '') && !settlement
 
   const loadData = useCallback(async () => {
-    setLoadFailed(false)
     try {
-      setOrder(await getOrder(orderId))
+      setOrder(await getOrder(orderId, { fresh: !!loadDraft(paymentDraftKey(orderId)) }))
+      setLoadFailed(false)
     } catch {
       // 展示失败态并允许点击重试，而非永远停留在「加载中」
       setLoadFailed(true)
@@ -119,9 +122,9 @@ export default function OrderDetailPage() {
       btns.push({ key: 'qc_fail', label: '质检不通过', tone: 'danger' })
     }
     // 保留历史待结算工单缺少结算单时的建账入口，已结清工单不再显示收款
-    if ((s === 'pending_settlement' && (!settlement || unpaidAmount > 0))
+    if (pendingPayment || (s === 'pending_settlement' && (!settlement || unpaidAmount > 0))
       || (s === 'completed' && unpaidAmount > 0)) {
-      btns.push({ key: 'receive_payment', label: s === 'completed' ? '补款' : '收款', tone: 'primary' })
+      btns.push({ key: 'receive_payment', label: pendingPayment ? '核对收款' : s === 'completed' ? '补款' : '收款', tone: 'primary' })
     }
     if (s === 'pending_settlement') {
       btns.push({ key: 'deliver', label: '交车', tone: 'success' })
@@ -240,37 +243,6 @@ export default function OrderDetailPage() {
     } catch { /* 已拦截 */ }
   }
 
-  // ===== 收款 =====
-  const submitPayment = async () => {
-    if (paying) return
-    // 输入为「元」，校验有效后换算为整数分提交
-    const amountYuan = Number(paymentForm.amount)
-    if (!paymentForm.amount || !Number.isFinite(amountYuan) || amountYuan <= 0) {
-      return toast('请输入有效的收款金额')
-    }
-    setPaying(true)
-    try {
-      // 无结算单时先建单（带上报价阶段登记的优惠），用返回值避免读取过期状态
-      let s = settlement
-      if (!s) {
-        s = await createSettlement(orderId, { discount: Number(order?.discount) || 0 })
-        await loadData()
-      }
-      await addPayment(s.id, {
-        amount: yuanToFen(amountYuan),
-        method: paymentForm.method,
-        type: s.paidAmount > 0 ? 'supplement' : 'initial'
-      })
-      hapticFeedback()
-      toast.success('收款成功')
-      setShowPaymentPopup(false)
-      setPaymentForm(f => ({ ...f, amount: '' }))
-      void loadData()
-    } catch { /* 已拦截 */ } finally {
-      setPaying(false)
-    }
-  }
-
   // ===== 交车 =====
   const submitDeliver = async () => {
     if (delivering) return
@@ -366,14 +338,18 @@ export default function OrderDetailPage() {
           void loadData()
           break
         case 'receive_payment': {
-          // 无结算单时先建单（沿用报价阶段登记的优惠），以返回值计算待收
-          let s = settlement
-          if (!s) {
-            s = await createSettlement(orderId, { discount: Number(order?.discount) || 0 })
-            await loadData()
+          // 历史待结算工单可能缺少结算单，先补建再从详情载入完整流水。
+          if (!settlement) {
+            await createSettlement(orderId, { discount: Number(order?.discount) || 0 })
           }
-          const unpaid = Number(s.actualAmount) - Number(s.paidAmount)
-          setPaymentForm(f => ({ ...f, amount: unpaid > 0 ? fenToYuan(unpaid) : '' }))
+          if (!pendingPayment) {
+            try {
+              setOrder(await getOrder(orderId, { fresh: true, skipToast: true }))
+            } catch {
+              toast('暂时无法读取收款信息，请联网后重新打开。')
+              break
+            }
+          }
           setShowPaymentPopup(true)
           break
         }
@@ -425,13 +401,7 @@ export default function OrderDetailPage() {
                   <Badge tone={settlement.status === 'paid' ? 'success' : 'warning'}>{settlement.status === 'paid' ? '已结清' : '挂账'}</Badge>
                 </div>
                 <div className="settlement-number"><span>结算单号</span><span className="font-mono">{settlement.settlementNo}</span></div>
-                {unpaidAmount > 0 && <div className="settlement-due"><span>待收金额</span><span className="amount">¥{fenToYuan(unpaidAmount)}</span></div>}
-                <dl className="settlement-ledger">
-                  <div><dt>应收金额</dt><dd>¥{fenToYuan(settlement.totalAmount)}</dd></div>
-                  <div className={!settlement.discount ? 'ledger-quiet' : ''}><dt>优惠</dt><dd>¥{fenToYuan(settlement.discount || 0)}</dd></div>
-                  <div className="ledger-total"><dt>实收金额</dt><dd>¥{fenToYuan(settlement.actualAmount)}</dd></div>
-                  <div className={!settlement.paidAmount ? 'ledger-quiet' : ''}><dt>已收金额</dt><dd>¥{fenToYuan(settlement.paidAmount)}</dd></div>
-                </dl>
+                <SettlementAmounts settlement={settlement} />
                 {/* 收款记录 */}
                 {settlement.payments && settlement.payments.length > 0 && (
                   <div className="settlement-payments">
@@ -469,15 +439,12 @@ export default function OrderDetailPage() {
                 <div className="section-title">接车照片</div>
                 <div className="flex flex-wrap gap-2">
                   {checkinPhotos.map((photo, idx) => (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      key={photo.id}
-                      src={photo.filePath}
-                      alt=""
-                      className="pressable h-20 w-20 cursor-pointer rounded-lg border object-cover"
-                      style={{ borderColor: 'var(--hairline)' }}
-                      onClick={() => openPreview(idx)}
-                    />
+                    <button key={photo.id} type="button" aria-label={`预览第 ${idx + 1} 张接车照片`}
+                      className="pressable size-20 overflow-hidden rounded-lg border" style={{ borderColor: 'var(--hairline)' }}
+                      onClick={e => { e.currentTarget.focus({ preventScroll: true }); openPreview(idx) }}>
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={photo.filePath} alt="" className="size-full object-cover" />
+                    </button>
                   ))}
                 </div>
               </div>
@@ -494,7 +461,10 @@ export default function OrderDetailPage() {
             {/* 维修项目 */}
             {repairItems.length > 0 && (
               <div className="card document-panel">
-                <div className="section-title">维修项目 / 配件</div>
+                <div className="flex-between">
+                  <div className="section-title">维修项目 / 配件</div>
+                  {order.status === 'pending_quote' && <Button variant="link" onClick={() => handleAction('go_quote')}>调整报价</Button>}
+                </div>
                 {repairItems.map((item) => (
                   <Cell
                     key={item.id}
@@ -587,6 +557,7 @@ export default function OrderDetailPage() {
       {showPreview && (
         <ImagePreview
           images={previewImages}
+          label={previewMode === 'quote' ? '报价单' : '接车照片'}
           index={previewIndex}
           onClose={() => setShowPreview(false)}
           cover={previewMode === 'quote' ? (
@@ -653,49 +624,17 @@ export default function OrderDetailPage() {
       </BottomSheet>
 
       {/* ===== 收款弹窗 ===== */}
-      <BottomSheet open={showPaymentPopup} onOpenChange={setShowPaymentPopup} title="收款">
-        {sheetIdentity}
-        {settlement && (
-          <div className="payment-overview">
-            <div className="flex-between"><span>应收金额</span><span className="font-mono">¥{fenToYuan(settlement.totalAmount)}</span></div>
-            {Number(settlement.discount) > 0 && (
-              <div className="flex-between mt-2"><span className="text-success">优惠</span><span className="text-success font-mono">-¥{fenToYuan(settlement.discount)}</span></div>
-            )}
-            <div className="flex-between mt-2"><span>已收金额</span><span className="font-mono">¥{fenToYuan(settlement.paidAmount)}</span></div>
-            <div className="flex-between mt-2"><span className="text-danger">待收金额</span><span className="text-danger font-mono">¥{fenToYuan(unpaidAmount)}</span></div>
-          </div>
-        )}
-        <div className="flex flex-col gap-3">
-          <Field label="收款金额（元）">
-            <Input className="payment-amount" inputMode="decimal" value={paymentForm.amount} placeholder="元"
-              onChange={e => setPaymentForm(f => ({ ...f, amount: e.target.value }))} />
-          </Field>
-          <Field label="收款方式">
-            <RadioGroup
-              value={paymentForm.method}
-              onValueChange={v => setPaymentForm(f => ({ ...f, method: v }))}
-              className="payment-methods"
-            >
-              {[
-                ['cash', '现金'], ['wechat', '微信'], ['alipay', '支付宝'], ['card', '刷卡'], ['transfer', '转账']
-              ].map(([v, label]) => (
-                <Label key={v} className="payment-method flex items-center" style={{ color: 'var(--ink)' }}>
-                  <RadioGroupItem value={v} /> {label}
-                </Label>
-              ))}
-            </RadioGroup>
-          </Field>
-          <Button className="mt-2 h-10" disabled={paying} onClick={submitPayment}>
-            {paying && <Loader2 className="animate-spin" />}
-            确认收款
-          </Button>
-        </div>
-      </BottomSheet>
+      {showPaymentPopup && order && settlement && (
+        <PaymentSheet key={orderId} order={order} settlement={settlement} onOrderChange={setOrder}
+          onPendingChange={setPendingPayment} onClose={() => setShowPaymentPopup(false)}>
+          {sheetIdentity}
+        </PaymentSheet>
+      )}
 
       {/* ===== 交车弹窗 ===== */}
       <BottomSheet open={showDeliverPopup} onOpenChange={setShowDeliverPopup} title="确认交车">
         {sheetIdentity}
-        {unpaidAmount > 0 && <p className="delivery-due">待收金额 <span className="amount">¥{fenToYuan(unpaidAmount)}</span></p>}
+        {settlement && <div className="mb-4"><SettlementAmounts settlement={settlement} /></div>}
         <div className="flex flex-col gap-3">
           <Field label="交车里程">
             <Input inputMode="numeric" value={deliverMileage} placeholder="公里数，可不填"

@@ -74,8 +74,8 @@ export const getSettlement = (orderId: number) =>
   http.get<Settlement>(`/orders/${orderId}/settlement`)
 export const createSettlement = (orderId: number, data?: FormPayload) =>
   http.post<Settlement>(`/orders/${orderId}/settlement`, data)
-export const addPayment = (settlementId: number, data: FormPayload) =>
-  http.post<Payment>(`/settlements/${settlementId}/payments`, data)
+export const addPayment = (settlementId: number, data: FormPayload, options?: ErrorFeedbackOptions) =>
+  http.post<Payment>(`/settlements/${settlementId}/payments`, data, options)
 
 // 交车
 export const deliverOrder = (id: number, data: FormPayload) => http.post(`/orders/${id}/deliver`, data)

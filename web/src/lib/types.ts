@@ -192,6 +192,7 @@ export interface Settlement {
 export interface Payment {
   id: number
   settlementId: number
+  requestId?: string | null
   amount: number
   method: 'cash' | 'wechat' | 'alipay' | 'card' | 'transfer' | string
   type: 'initial' | 'supplement' | string

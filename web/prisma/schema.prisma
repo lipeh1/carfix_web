@@ -206,6 +206,7 @@ model Settlement {
 model Payment {
   id           Int      @id @default(autoincrement())
   settlementId Int      @map("settlement_id")
+  requestId    String?  @map("request_id") // 同一笔收款重试沿用此标识，兼容历史流水
   amount       Int // 单位:分
   method       String   @default("cash") // cash/wechat/alipay/card/transfer
   type         String   @default("initial") // initial / supplement
@@ -214,6 +215,7 @@ model Payment {
 
   settlement Settlement @relation(fields: [settlementId], references: [id], onDelete: Cascade)
 
+  @@unique([settlementId, requestId])
   @@index([settlementId])
   @@map("payments")
 }

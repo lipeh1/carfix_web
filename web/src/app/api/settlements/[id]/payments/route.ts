@@ -11,7 +11,10 @@ const PAY_TYPES = ['initial', 'supplement']
 export const POST = withAuth<{ id: string }>(async (req, { params }) => {
   const { id: idRaw } = await params
   const id = Number(idRaw)
-  const { amount, method, type, remark } = await req.json()
+  const { amount, method, type, remark, requestId } = await req.json()
+  if (requestId !== undefined && (typeof requestId !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/.test(requestId))) {
+    throw new AppError('收款请求标识无效')
+  }
   // 收款方式/类型白名单：脏值会让按方式分组的统计静默漏算
   const payMethod = method || 'cash'
   const payType = type || 'initial'
@@ -28,12 +31,23 @@ export const POST = withAuth<{ id: string }>(async (req, { params }) => {
 
   // 收款记录与结算单/工单已收金额的同步重算同事务执行，
   // 避免「记录建了、金额没更」或反向的不一致状态
-  const payment = await prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     // 行锁住结算单：并发收款在此排队，后到者读到的已收合计包含先到者的入账，
     // 否则两笔并发请求都会通过下方超额校验（PostgreSQL / MySQL 均支持 FOR UPDATE）
     await tx.$queryRaw`SELECT id FROM settlements WHERE id = ${id} FOR UPDATE`
     const s = await tx.settlement.findUnique({ where: { id } })
     if (!s) throw new AppError('结算单不存在', 404)
+
+    // 同一收款意图先认领已有流水，即使账单已结清也能拿回原回执。
+    if (requestId) {
+      const existing = await tx.payment.findUnique({ where: { settlementId_requestId: { settlementId: id, requestId } } })
+      if (existing) {
+        if (existing.amount !== amt || existing.method !== payMethod || existing.type !== payType || existing.remark !== (remark ?? null)) {
+          throw new AppError('本次请求与原收款内容不同，请核对流水', 409)
+        }
+        return { payment: existing, status: 200 }
+      }
+    }
 
     // 拦截超额收款：超出剩余应收的入账会让挂账统计变负、实收与账单不符
     const sumsBefore = await tx.payment.aggregate({ where: { settlementId: id }, _sum: { amount: true } })
@@ -45,6 +59,7 @@ export const POST = withAuth<{ id: string }>(async (req, { params }) => {
     const created = await tx.payment.create({
       data: {
         settlementId: id,
+        requestId,
         amount: amt,
         method: payMethod,
         type: payType,
@@ -70,8 +85,8 @@ export const POST = withAuth<{ id: string }>(async (req, { params }) => {
       })
     }
 
-    return created
+    return { payment: created, status: 201 }
   })
 
-  return NextResponse.json(payment, { status: 201 })
+  return NextResponse.json(result.payment, { status: result.status })
 })

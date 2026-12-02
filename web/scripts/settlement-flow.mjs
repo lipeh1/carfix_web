@@ -24,7 +24,7 @@ async function call(method, url, body = {}, expectedStatus = 200) {
   const text = await res.text()
   let data = null
   try { data = JSON.parse(text) } catch { /* 非 JSON */ }
-  assert.equal(res.statusCode ?? res.status, expectedStatus, `${method} ${url}: ${text}`)
+  assert.ok([expectedStatus].flat().includes(res.status), `${method} ${url}: ${res.status} ${text}`)
   return data
 }
 
@@ -107,6 +107,35 @@ async function main() {
   assert.equal(adjusted.actualAmount, 5000)
   assert.equal((await detail(manual.id)).finalAmount, 5000)
   console.log('通过：手动建账与优惠调整同步结清状态，不能将应收调到已收以下')
+
+  // 延迟的旧报价不能覆盖新版；重复、并发和刷新后的收款均按同一请求标识核账。
+  const incoming = await createOrder(0, 'pending_inspection')
+  const quotePath = `/orders/${incoming.id}/quote`
+  const quote = { expectedUpdatedAt: incoming.updatedAt, inspection: '模拟异响', discount: 0,
+    items: [{ type: 'service', name: '模拟检修', quantity: 1, unitPrice: 36500 }] }
+  await call('POST', quotePath, quote)
+  await call('POST', quotePath, { ...quote, items: [{ ...quote.items[0], unitPrice: 1000 }] }, 409)
+  await call('POST', quotePath, { ...quote, items: [] }, 400)
+  assert.equal((await detail(incoming.id)).quoteAmount, 36500)
+  await call('PATCH', `/orders/${incoming.id}/status`, { status: 'repairing' })
+  await call('PATCH', `/orders/${incoming.id}/status`, { status: 'pending_quality_check' })
+  await call('POST', `/orders/${incoming.id}/quality-check`, { result: 'pass' })
+  const bill = (await detail(incoming.id)).settlement
+  const payments = `/settlements/${bill.id}/payments`
+  const first = { requestId: 'first-' + runId, amount: 10000, method: 'cash' }
+  const [one, two] = await Promise.all([call('POST', payments, first, [200, 201]), call('POST', payments, first, [200, 201])])
+  assert.equal(one.id, two.id)
+  let ledger = (await call('GET', `/orders/${incoming.id}`)).settlement
+  assert.equal(ledger.actualAmount - ledger.paidAmount, 26500)
+  assert.deepEqual(ledger.payments.map(p => p.requestId), [first.requestId])
+  await call('POST', payments, { ...first, amount: 9000 }, 409)
+  await call('POST', payments, { ...first, requestId: 'second-' + runId, type: 'supplement' }, 201)
+  await call('POST', payments, { amount: 16500, type: 'supplement' }, 201)
+  assert.equal((await call('POST', payments, first)).id, one.id)
+  ledger = (await detail(incoming.id)).settlement
+  assert.equal(ledger.paidAmount, 36500)
+  assert.equal(ledger.payments.length, 3)
+  console.log('通过：过期报价不会覆写，分次收款按请求去重，同额新收款与结清后的原回执均可核对')
 
   const rejected = await createOrder()
   const rejectedItem = await call('POST', `/orders/${rejected.id}/additional-items`, { name: '取消项目', amount: 2000 }, 201)
