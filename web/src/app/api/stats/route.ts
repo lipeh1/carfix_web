@@ -1,4 +1,4 @@
-// 统计报表（自 Express stats.ts 移植）：月度营收、工单分布、项目排行、挂账汇总
+// 统计报表（自 Express stats.ts 移植）：月度营收、工单分布、项目排行、待收汇总
 import { NextResponse } from 'next/server'
 import dayjs from 'dayjs'
 import prisma from '@/lib/prisma'
@@ -60,7 +60,7 @@ export const GET = withAuth(async () => {
     .slice(0, 10)
     .map(([name, data]) => ({ name, count: data.count, total: data.total }))
 
-  // 挂账汇总
+  // 待收明细包含交车前后的未结清结算单，附工单状态供前端区分。
   const unpaidSettlements = await prisma.settlement.findMany({
     where: { status: 'unpaid' },
     include: { workOrder: { include: { customer: true, vehicle: true } } },
@@ -76,6 +76,7 @@ export const GET = withAuth(async () => {
     customerName: s.workOrder.customer?.name,
     plateNumber: s.workOrder.vehicle?.plateNumber,
     orderId: s.workOrder.id,
+    orderStatus: s.workOrder.status,
     createdAt: s.createdAt
   }))
   const totalUnpaid = unpaidList.reduce((sum, s) => sum + s.unpaidAmount, 0)

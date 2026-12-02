@@ -229,7 +229,7 @@ export interface DashboardStats {
   unpaidAmount: number
 }
 
-// 统计报表（GET /stats）：月度趋势 + 状态分布 + 概览 + 挂账明细
+// 统计报表（GET /stats）：月度趋势 + 状态分布 + 概览 + 待收明细
 export interface MonthStat {
   /** 月份，格式 YYYY-MM */
   month: string
@@ -242,7 +242,7 @@ export interface StatusCount {
   count: number
 }
 
-// 挂账明细条目（统计接口输出，字段已拍平便于列表渲染）
+// 待收明细条目（统计接口输出，字段已拍平便于列表渲染）
 export interface UnpaidOrder {
   id: number
   settlementNo: string
@@ -253,6 +253,7 @@ export interface UnpaidOrder {
   customerName?: string | null
   plateNumber?: string | null
   orderId: number
+  orderStatus?: string
   createdAt: string
 }
 
@@ -268,7 +269,7 @@ export interface StatsData {
   statusDistribution: StatusCount[]
   /** 维修项目热度排行 */
   topItems?: { name: string; count: number; total: number }[]
-  /** 挂账明细 */
+  /** 待收明细 */
   unpaid?: { total: number; count: number; list: UnpaidOrder[] }
 }
 

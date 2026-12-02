@@ -1,6 +1,6 @@
 'use client'
 
-// 统计报表：收支汇总、挂账明细和营收主图，保留现有统计口径与数据来源
+// 统计报表：收支汇总、待收明细和营收主图
 import { useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
@@ -85,18 +85,23 @@ export default function StatsPage() {
         </section>
 
         {hasActivity ? <>
-        {/* 挂账优先呈现车牌和待收金额；桌面与主图并列 */}
+        {/* 待收明细优先呈现车牌和金额，并标出对应工单状态。 */}
         <section className={`report-section report-unpaid${stats.unpaid?.list?.length ? '' : ' report-quiet'}`}>
           <div className="flex-between">
-            <span className="section-title">挂账明细</span>
+            <span className="section-title">待收明细</span>
             {!!stats.unpaid?.total && <span className="amount">¥{fenToYuan(stats.unpaid.total)}</span>}
           </div>
           {stats.unpaid?.list?.length ? stats.unpaid.list.map(item => (
             <button type="button" key={item.id} className="report-unpaid-row" onClick={() => router.push(`/orders/${item.orderId}`)}>
-              <span className="unpaid-line"><span className="order-plate">{item.plateNumber || item.settlementNo}</span><span className="amount"><small>欠</small> ¥{fenToYuan(item.unpaidAmount)}</span></span>
-              <span className="identity-meta">{item.customerName && <span>{item.customerName}</span>}<time>{formatDate(item.createdAt)}</time>{item.plateNumber && <span className="font-mono">{item.settlementNo}</span>}</span>
+              <span className="unpaid-line"><span className="order-plate">{item.plateNumber || item.settlementNo}</span><span className="amount"><small>待收</small> ¥{fenToYuan(item.unpaidAmount)}</span></span>
+              <span className="identity-meta">
+                {item.orderStatus && <span>{item.orderStatus === 'completed' ? '已交车待收' : getOrderStatusLabel(item.orderStatus)}</span>}
+                {item.customerName && <span>{item.customerName}</span>}
+                <time>{formatDate(item.createdAt)}</time>
+                {item.plateNumber && <span className="font-mono">{item.settlementNo}</span>}
+              </span>
             </button>
-          )) : <span className="text-muted">暂无挂账</span>}
+          )) : <span className="text-muted">暂无待收款项</span>}
         </section>
 
         {/* 仅主图使用一次生长反馈，其他统计不逐行播放动画 */}
