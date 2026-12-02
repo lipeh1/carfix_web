@@ -3,13 +3,14 @@
 // 检测报价编辑器：工时/配件两组条目 + 常用预设/小保养模板/复制上次 + 草稿（自旧 Quote.vue 移植）
 import { useEffect, useRef, useState } from 'react'
 import { useParams, useRouter } from 'next/navigation'
+import { SegmentedControl } from 'glisse'
+import 'glisse/styles.css'
 import { toast } from 'sonner'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { X, Plus } from 'lucide-react'
 import NavBar from '@/components/mobile/NavBar'
 import Cell from '@/components/mobile/Cell'
 import BottomSheet from '@/components/mobile/BottomSheet'
-import ScrollTabs from '@/components/mobile/ScrollTabs'
 import { useConfirm } from '@/components/mobile/ConfirmProvider'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -54,6 +55,11 @@ function sameQuote(a: QuoteDraft, b: QuoteDraft) {
 const canEdit = (order: WorkOrder) => ['pending_inspection', 'pending_quote'].includes(order.status)
 
 // 常用项目预设
+const PRESET_CATEGORIES = [
+  { label: '工时', value: 'service' },
+  { label: '配件', value: 'part' }
+]
+
 const PRESETS = {
   service: [
     { name: '发动机检测', price: 200 },
@@ -459,9 +465,9 @@ function QuoteEditor({ orderId }: { orderId: number }) {
               <div className="quote-presets">
                 <Button variant="link" size="sm" onClick={applyMinorMaintenance}>小保养</Button>
                 <Button variant="link" size="sm" onClick={copyLastItems}>上次项目</Button>
-                {items.length > 0 && <Button variant="link" size="sm" onClick={() => setShowItemPicker(true)}>
+                <Button variant="link" size="sm" onClick={() => setShowItemPicker(true)}>
                   <Plus size={13} /> 常用项目
-                </Button>}
+                </Button>
               </div>
             </div>
 
@@ -486,10 +492,7 @@ function QuoteEditor({ orderId }: { orderId: number }) {
             )}
 
             {/* 空状态 */}
-            {items.length === 0 && <div className="quote-empty-line">
-              <span>尚未添加维修项目</span>
-              <button type="button" className="inline-action" onClick={() => setShowItemPicker(true)}><Plus size={15} />常用项目</button>
-            </div>}
+            {items.length === 0 && <p className="quote-empty-line">尚未添加维修项目</p>}
 
             {/* 手动添加 */}
             <div className="quote-add-actions">
@@ -540,11 +543,15 @@ function QuoteEditor({ orderId }: { orderId: number }) {
 
       {/* 常用项目选择弹窗 */}
       <BottomSheet open={showItemPicker} onOpenChange={setShowItemPicker} title="常用项目">
-        <ScrollTabs
-          tabs={[{ label: '工时', value: 'service' }, { label: '配件', value: 'part' }]}
-          value={pickerTab}
-          onChange={setPickerTab}
-        />
+        <div className="segmented-filters">
+          <SegmentedControl
+            aria-label="常用项目分类"
+            items={PRESET_CATEGORIES}
+            value={pickerTab}
+            onValueChange={setPickerTab}
+            size="lg"
+          />
+        </div>
         <div className="max-h-[50vh] overflow-y-auto">
           {(pickerTab === 'service' ? PRESETS.service : PRESETS.part).map(item => (
             <Cell

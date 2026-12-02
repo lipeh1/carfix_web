@@ -67,7 +67,7 @@ export default function RemindersPage() {
   return (
     <div className="page-container page-frame">
       <NavBar title="提醒" back={false} />
-      <div className="scroll-tabs reminder-filters">
+      <div className="scroll-tabs segmented-filters">
         <SegmentedControl
           aria-label="提醒状态"
           items={TABS}

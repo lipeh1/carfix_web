@@ -163,15 +163,16 @@
 }
 .scroll-tab[aria-pressed='true'] { color: var(--ink); font-weight: 600; border-bottom-color: var(--primary); }
 
-.reminder-filters {
+.segmented-filters {
   --lg-ring: var(--ring);
   --lg-segment-track: var(--surface-2);
   --lg-segment-label: var(--ink);
+  display: flex;
   padding-block: 8px;
   overflow: visible;
 }
 /* 每个选项单独接收上下各 4px 的触摸，保留分段控件原有的滑块尺寸。 */
-.reminder-filters [role='radio']::after {
+.segmented-filters [role='radio']::after {
   content: ''; position: absolute; inset: -4px 0;
 }
 
@@ -454,9 +455,9 @@
 .quote-identity .identity-meta { margin-top: 4px; }
 .quote-projects-header .section-title { margin: 0; }
 .quote-projects-header small { margin-left: 8px; font: 400 12px var(--type-mono); color: var(--ink-subtle); }
-.quote-empty-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; border-block: 1px solid var(--hairline); padding-block: 8px; color: var(--ink-muted); font-size: 13px; }
+.quote-empty-line { border-block: 1px solid var(--hairline); padding-block: 8px; color: var(--ink-muted); font-size: 13px; }
 .quote-presets { gap: 8px 16px; }
-.quote-presets > button { min-height: 40px; padding-inline: 0; }
+.quote-presets > button { min-height: 44px; padding-inline: 0; }
 .quote-item-name input { height: 44px; }
 .quote-item-values { margin-top: 12px; }
 .quote-item-field input { height: 40px; }
