@@ -3,6 +3,7 @@
 // 实色操作面板：手机从底部展开，桌面收敛为固定宽度对话框
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from '@/components/ui/sheet'
 import { cn } from '@/lib/utils'
+import { useDialogFocus } from './useDialogFocus'
 
 interface BottomSheetProps {
   open: boolean
@@ -15,14 +16,14 @@ interface BottomSheetProps {
 }
 
 export default function BottomSheet({ open, onOpenChange, title, children, className, handle = true }: BottomSheetProps) {
+  const focus = useDialogFocus()
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         side="bottom"
-        showCloseButton={false}
         className={cn('sheet-material bottom-sheet-panel', className)}
         style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
-        onOpenAutoFocus={e => e.preventDefault()} // 打开不抢焦点，避免页面滚动跳动
+        {...focus}
       >
         {handle && (
           <div className="flex justify-center pt-2 pb-1">

@@ -1,7 +1,7 @@
 'use client'
 
 // 接车登记：客户/车辆选择与新建、扫行驶证 OCR 建档、拍车牌找车、车牌键盘、
-// 9 张照片 Blob 直传（压缩/重试/删远端）、诉求快捷标签、草稿兜底（自旧 Checkin.vue 移植）
+// 最多九张照片经服务端上传，支持逐张重试、删除与预览。
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { toast } from 'sonner'
@@ -42,9 +42,10 @@ function parseBrandModel(s: string | null): { brand: string; model: string } {
   return { brand, model }
 }
 
-// 照片列表项：content(本地预览)、url(Blob 地址)、status、file(待传文件)
+// 每次选图即分配固定标识，上传回执和删除操作都只作用于同一张照片。
 interface PhotoItem {
-  content: string
+  id: number
+  content?: string
   url: string
   status: 'uploading' | 'done' | 'failed'
   file: File
@@ -60,6 +61,7 @@ export default function CheckinPage() {
   const [vehicleList, setVehicleList] = useState<Vehicle[]>([])
   const [customerKeyword, setCustomerKeyword] = useState('')
   const [photos, setPhotos] = useState<PhotoItem[]>([])
+  const nextPhotoId = useRef(0)
 
   const [showCustomerPicker, setShowCustomerPicker] = useState(false)
   const [showVehiclePicker, setShowVehiclePicker] = useState(false)
@@ -210,18 +212,24 @@ export default function CheckinPage() {
 
   // ===== 照片上传（服务端中转存储） =====
 
-  // 上传单张照片（按数组下标更新状态）
-  const uploadPhoto = async (idx: number, file: File) => {
+  const uploadPhoto = async (photo: PhotoItem) => {
     try {
-      const res = await uploadImage(file)
-      setPhotos(prev => prev.map((p, i) => i === idx ? { ...p, url: res.url, status: 'done' } : p))
+      const compressed = await compressImage(photo.file)
+      // 上传回执到达前先显示压缩图，预览读取失败仍可继续上传原有内容。
+      if (!photo.content) {
+        const reader = new FileReader()
+        reader.onload = () => setPhotos(prev => prev.map(p => p.id === photo.id ? { ...p, content: String(reader.result) } : p))
+        reader.readAsDataURL(compressed)
+      }
+      const res = await uploadImage(compressed)
+      setPhotos(prev => prev.map(p => p.id === photo.id ? { ...p, url: res.url, status: 'done' } : p))
     } catch {
-      setPhotos(prev => prev.map((p, i) => i === idx ? { ...p, status: 'failed' } : p))
+      setPhotos(prev => prev.map(p => p.id === photo.id ? { ...p, status: 'failed' } : p))
       toast('照片上传失败，点击重试')
     }
   }
 
-  const onFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const onFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const input = e.target
     const files = input.files
     if (!files || files.length === 0) return
@@ -229,8 +237,7 @@ export default function CheckinPage() {
     const remaining = 9 - photos.length
     const filesToUpload = Array.from(files).slice(0, remaining)
 
-    // 先收集全部待传项，再一次性追加并按起始下标逐张触发上传
-    const startIndex = photos.length
+    // 在压缩前预留位置，连续选图也计入九张上限，建单会等待压缩和上传完成。
     const newItems: PhotoItem[] = []
     for (const file of filesToUpload) {
       // 校验文件类型与大小（10MB）
@@ -242,19 +249,12 @@ export default function CheckinPage() {
         toast('图片大小不能超过10MB')
         continue
       }
-      // 上传前压缩：长边 1600px / JPEG 0.8，EXIF 转正；失败自动回退原文件
-      const compressed = await compressImage(file)
-      const content = await new Promise<string>(resolve => {
-        const reader = new FileReader()
-        reader.onload = () => resolve(reader.result as string)
-        reader.readAsDataURL(compressed)
-      })
-      newItems.push({ content, url: '', status: 'uploading', file: compressed })
+      newItems.push({ id: nextPhotoId.current++, url: '', status: 'uploading', file })
     }
 
     if (newItems.length > 0) {
       setPhotos(prev => [...prev, ...newItems])
-      newItems.forEach((item, i) => void uploadPhoto(startIndex + i, item.file))
+      newItems.forEach(item => void uploadPhoto(item))
     }
 
     // 清空 input，允许重复选择同一文件
@@ -262,33 +262,23 @@ export default function CheckinPage() {
   }
 
   // 重试上传
-  const retryUpload = (idx: number) => {
-    const photo = photos[idx]
-    if (!photo?.file) return
-    setPhotos(prev => prev.map((p, i) => i === idx ? { ...p, status: 'uploading' } : p))
-    void uploadPhoto(idx, photo.file)
+  const retryUpload = (photo: PhotoItem) => {
+    setPhotos(prev => prev.map(p => p.id === photo.id ? { ...p, status: 'uploading' } : p))
+    void uploadPhoto(photo)
   }
 
   // 删除照片：已上传成功的同步删除远端文件，避免孤儿文件堆积
-  const deletePhoto = async (idx: number) => {
-    const photo = photos[idx]
-    if (!photo) return
+  const deletePhoto = async (photo: PhotoItem) => {
     if (!(await confirm({ title: '删除照片', message: '确定删除这张照片吗？' }))) return
-    if (photo.status === 'done' && photo.url) {
-      // 远端清理失败不阻塞本地移除（提交前仍可重试）
-      await deleteUpload(photo.url).catch(() => {})
-    }
-    setPhotos(prev => prev.filter((_, i) => i !== idx))
+    setPhotos(prev => prev.filter(p => p.id !== photo.id))
+    if (photo.url) void deleteUpload(photo.url).catch(() => {})
   }
 
   // 预览照片（仅已上传完成的照片可预览）
-  const previewPhoto = (idx: number) => {
-    const donePhotos = photos.filter(p => p.status === 'done' && p.url).map(p => p.url)
-    if (donePhotos.length === 0) return
-    // 计算在已完成照片中的索引
-    const doneIdx = photos.slice(0, idx + 1).filter(p => p.status === 'done' && p.url).length - 1
-    setPreviewImages(donePhotos)
-    setPreviewIndex(Math.max(0, doneIdx))
+  const previewPhoto = (id: number) => {
+    const donePhotos = photos.filter(p => p.status === 'done')
+    setPreviewImages(donePhotos.map(p => p.url))
+    setPreviewIndex(donePhotos.findIndex(p => p.id === id))
     setPreviewOpen(true)
   }
 
@@ -450,17 +440,20 @@ export default function CheckinPage() {
             <span className="text-[14px] font-semibold" style={{ color: 'var(--ink)' }}>接车照片</span>
             <span className="text-muted">{photos.length}/9 张</span>
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
             {photos.map((photo, idx) => (
-              <div key={idx} className="relative aspect-square overflow-hidden rounded-lg" style={{ width: 'calc((100% - 24px) / 4)', background: 'var(--surface-2)' }}>
-                {photo.status !== 'failed' && (
+              <div key={photo.id} className="photo-tile relative aspect-square overflow-hidden rounded-lg" style={{ background: 'var(--surface-2)' }}>
+                {photo.status === 'done' && (
+                  <button type="button" className="pressable block size-full" aria-label={`预览第 ${idx + 1} 张接车照片`}
+                    onClick={e => { e.currentTarget.focus({ preventScroll: true }); previewPhoto(photo.id) }}>
+                    {/* 服务端返回的照片可由不同存储提供，不经过图片优化代理 */}
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src={photo.content || photo.url} alt="" className="size-full object-cover" />
+                  </button>
+                )}
+                {photo.status === 'uploading' && photo.content && (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={photo.content || photo.url}
-                    alt=""
-                    className="pressable h-full w-full cursor-pointer object-cover"
-                    onClick={() => previewPhoto(idx)}
-                  />
+                  <img src={photo.content} alt="" className="size-full object-cover" />
                 )}
                 {/* 上传中遮罩 */}
                 {photo.status === 'uploading' && (
@@ -474,19 +467,19 @@ export default function CheckinPage() {
                   <div className="absolute inset-0 flex flex-col items-center justify-center gap-1" style={{ background: 'var(--overlay-danger)' }}>
                     <TriangleAlert size={24} color="var(--overlay-ink)" />
                     <span className="text-[11px] text-[var(--overlay-ink)]">上传失败</span>
-                    <button type="button" className="text-[12px] text-[var(--overlay-ink)] underline" onClick={() => retryUpload(idx)}>重试</button>
+                    <button type="button" disabled={submitting} className="min-h-11 px-3 text-[12px] text-[var(--overlay-ink)] underline" onClick={() => retryUpload(photo)}>重试</button>
                   </div>
                 )}
                 {/* 删除按钮 */}
                 {photo.status !== 'uploading' && (
                   <button
                     type="button"
-                    aria-label="删除照片"
-                    className="absolute right-0.5 top-0.5 z-10 flex h-5 w-5 items-center justify-center rounded-full"
-                    style={{ background: 'var(--overlay)', color: 'var(--overlay-ink)' }}
-                    onClick={() => deletePhoto(idx)}
+                    aria-label={`删除第 ${idx + 1} 张照片`}
+                    disabled={submitting}
+                    className="absolute right-0 top-0 z-10 flex size-11 items-start justify-end p-1"
+                    onClick={() => deletePhoto(photo)}
                   >
-                    <X size={12} />
+                    <span className="grid size-6 place-items-center rounded-full" style={{ background: 'var(--overlay)', color: 'var(--overlay-ink)' }}><X size={15} /></span>
                   </button>
                 )}
               </div>
@@ -496,7 +489,8 @@ export default function CheckinPage() {
               <button
                 type="button"
                 className="pressable flex aspect-square flex-col items-center justify-center gap-1 rounded-lg"
-                style={{ width: 'calc((100% - 24px) / 4)', border: '1px dashed var(--hairline-strong)', background: 'var(--surface-1)' }}
+                disabled={submitting}
+                style={{ border: '1px dashed var(--hairline-strong)', background: 'var(--surface-1)' }}
                 onClick={() => {
                   if (photos.length >= 9) return toast('最多上传9张照片')
                   fileInputRef.current?.click()
@@ -508,7 +502,7 @@ export default function CheckinPage() {
             )}
           </div>
           {/* 隐藏的文件输入（相册多选） */}
-          <input ref={fileInputRef} type="file" accept="image/*" multiple className="hidden" onChange={onFileChange} />
+          <input ref={fileInputRef} type="file" accept="image/*" multiple disabled={submitting} className="hidden" onChange={onFileChange} />
           {/* 图片预览 */}
           {previewOpen && (
             <ImagePreview

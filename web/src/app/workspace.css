@@ -276,7 +276,8 @@
 [data-slot='button'][data-variant='outline'] { background: var(--surface-1); border-color: var(--hairline-strong); }
 [data-slot='sheet-content'] { box-shadow: none; }
 .bottom-sheet-panel { translate: none; transition: opacity 160ms ease-out, transform 160ms ease-out; border-radius: 14px 14px 0 0; max-height: 85dvh; overflow-y: auto; overscroll-behavior: contain; gap: 0; }
-.bottom-sheet-panel [data-slot='sheet-header'] { padding: 16px 20px; }
+.bottom-sheet-panel [data-slot='sheet-header'] { padding: 16px 68px 16px 20px; }
+.photo-tile button:focus-visible { outline-offset: -3px; }
 .bottom-sheet-body { padding: 0 20px 20px; }
 .bottom-sheet-panel [data-slot='sheet-title'] { font-size: 20px; font-weight: 600; }
 [data-slot='sheet-overlay'], [data-slot='dialog-overlay'], [data-slot='alert-dialog-overlay'] { background: var(--overlay); }
