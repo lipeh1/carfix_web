@@ -21,42 +21,78 @@ import { useAnimatedYuan } from '@/lib/hooks'
 import { formatDateTime, formatMonthDay, getOrderStatusLabel, getReminderTypeLabel } from '@/lib/format'
 import { hapticFeedback } from '@/lib/feedback'
 import { DEFAULT_SHOP_NAME, SHOP_NAME_MAX_LEN, setShopNameCache } from '@/lib/shop'
-import type { DashboardStats, Reminder, WorkOrder } from '@/lib/types'
 
 const ORDER_PREVIEW_LIMIT = 5
+
+const loadDashboardStats = () => getDashboard({ skipToast: true })
+
+async function loadPendingOrders() {
+  const orders = await getOrders(undefined, { skipToast: true })
+  return orders.filter(order => order.status !== 'completed' && order.status !== 'cancelled')
+}
+
+async function loadPendingReminders() {
+  const reminders = await getReminders({ status: 'pending' }, { skipToast: true })
+  return reminders.slice(0, 5)
+}
+
+type SectionResult<T> =
+  | { status: 'loading' | 'error'; data: null }
+  | { status: 'success'; data: T }
+
+// 每个区块独立请求和重试，离开页面或切换请求轮次后忽略旧响应。
+function useDashboardSection<T>(load: () => Promise<T>) {
+  const [result, setResult] = useState<SectionResult<T>>({ status: 'loading', data: null })
+  const [attempt, setAttempt] = useState(0)
+
+  useEffect(() => {
+    let current = true
+    void load().then(data => {
+      if (!current) return
+      setResult(data == null ? { status: 'error', data: null } : { status: 'success', data })
+    }, () => {
+      if (current) setResult({ status: 'error', data: null })
+    })
+    return () => { current = false }
+  }, [load, attempt])
+
+  const retry = () => {
+    setResult({ status: 'loading', data: null })
+    setAttempt(value => value + 1)
+  }
+  return [result, retry] as const
+}
+
+function SectionFeedback({ status, label, onRetry }: {
+  status: SectionResult<unknown>['status']
+  label: string
+  onRetry: () => void
+}) {
+  if (status === 'success') return null
+  if (status === 'loading') return <div className="sk overview-placeholder" aria-hidden="true" />
+
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+      <p className="text-sm text-muted" role="alert">{label}加载失败</p>
+      <Button type="button" variant="outline" size="sm" className="min-h-11" aria-label={`重试加载${label}`} onClick={onRetry}>
+        重试
+      </Button>
+    </div>
+  )
+}
 
 export default function HomePage() {
   const router = useRouter()
   const confirm = useConfirm()
 
-  const [stats, setStats] = useState<DashboardStats>({
-    pendingInspection: 0, repairing: 0, pendingSettlement: 0, completed: 0, monthlyRevenue: 0, unpaidAmount: 0
-  })
-  const [pendingReminders, setPendingReminders] = useState<Reminder[] | null>(null)
-  const [pendingOrders, setPendingOrders] = useState<WorkOrder[] | null>(null)
+  const [statsResult, retryStats] = useDashboardSection(loadDashboardStats)
+  const [ordersResult, retryOrders] = useDashboardSection(loadPendingOrders)
+  const [remindersResult, retryReminders] = useDashboardSection(loadPendingReminders)
   const [showAllOrders, setShowAllOrders] = useState(false)
-  // 首次加载中状态，驱动概览/营收骨架
-  const [loading, setLoading] = useState(true)
-
-  // 本月营收数字滚动展示（分值驱动）
-  const monthlyRevenueDisplay = useAnimatedYuan(stats.monthlyRevenue)
-
-  useEffect(() => {
-    let current = true
-    void Promise.all([getDashboard(), getReminders({ status: 'pending' })]).then(([dash, reminders]) => {
-      if (!current) return
-      setStats(dash)
-      setPendingReminders(reminders.slice(0, 5))
-    }).catch(() => { /* 请求错误由接口层提示 */ }).finally(() => {
-      if (current) setLoading(false)
-    })
-
-    // 工单列表独立加载，保留进厂时间倒序，也包含概览未单列的待报价、待质检等工单。
-    void getOrders().then(orders => {
-      if (current) setPendingOrders(orders.filter(o => o.status !== 'completed' && o.status !== 'cancelled'))
-    }).catch(() => { /* 读取失败时保留未知状态，避免提示门店已经空闲 */ })
-    return () => { current = false }
-  }, [])
+  const stats = statsResult.data
+  const pendingOrders = ordersResult.data
+  const pendingReminders = remindersResult.data
+  const monthlyRevenueDisplay = useAnimatedYuan(stats?.monthlyRevenue)
 
   // 概览数字直达对应状态工单列表
   const goOrders = (status: string) => router.push(`/orders?status=${status}`)
@@ -151,25 +187,23 @@ export default function HomePage() {
     }
   }
 
-  const overview = [
+  const overview = stats ? [
     { label: '待检测', value: stats.pendingInspection, status: 'pending_inspection' },
     { label: '维修中', value: stats.repairing, status: 'repairing' },
     { label: '待结算', value: stats.pendingSettlement, status: 'pending_settlement' }
-  ]
+  ] : []
   const activeOverview = overview.filter(o => o.value > 0)
-  const isIdle = !loading && pendingOrders?.length === 0 && pendingReminders?.length === 0 &&
+  const isIdle = !!stats && pendingOrders?.length === 0 && pendingReminders?.length === 0 &&
     activeOverview.length === 0 && stats.unpaidAmount === 0
   const reportLink = (
     <Button variant="link" asChild><Link href="/stats">统计报表 <ChevronRight size={16} /></Link></Button>
   )
-  const isZeroRevenue = !loading && stats.monthlyRevenue === 0
-  const showFinancialPanel = stats.unpaidAmount > 0 || !isZeroRevenue
+  const isZeroRevenue = stats?.monthlyRevenue === 0
+  const showFinancialPanel = !!stats && (stats.unpaidAmount > 0 || !isZeroRevenue)
   const revenue = (
     <dl className={`revenue-panel${isZeroRevenue ? ' is-empty' : ''}`}>
       <dt>本月营收</dt>
-      <dd className="revenue-value">
-        {loading ? <div className="sk" style={{ width: 160, height: 32 }} /> : <>¥{monthlyRevenueDisplay}</>}
-      </dd>
+      <dd className="revenue-value">¥{monthlyRevenueDisplay}</dd>
     </dl>
   )
 
@@ -194,14 +228,13 @@ export default function HomePage() {
 
         <div className="dashboard-grid">
           {/* 概览保留可点的状态计数，紧凑排布为下方工单留出空间 */}
-          <section className="overview-panel" aria-busy={loading}>
+          <section className="overview-panel" aria-busy={statsResult.status === 'loading'}>
             <div className="dashboard-section-heading">
-              <h2 className="section-title">今日概览</h2>
+              <h2 className="section-title">工单概览</h2>
               {isIdle && reportLink}
             </div>
-            {loading ? (
-              <div className="sk overview-placeholder" />
-            ) : (
+            <SectionFeedback status={statsResult.status} label="概览和收款数据" onRetry={retryStats} />
+            {stats && (
               <>
                 {activeOverview.length > 0 && (
                   <div className="overview-active">
@@ -218,32 +251,35 @@ export default function HomePage() {
                   {overview.filter(o => o.value === 0).map(o => (
                     <button key={o.status} type="button" onClick={() => goOrders(o.status)}>{o.label} <span className="font-mono">0</span></button>
                   ))}
-                  <button type="button" onClick={() => goOrders('completed')}>已完成 <span className="font-mono">{stats.completed}</span></button>
+                  <button type="button" onClick={() => goOrders('completed')}>累计已交车 <span className="font-mono">{stats.completed}</span></button>
                 </div>
                 {!showFinancialPanel && revenue}
               </>
             )}
           </section>
 
-          {pendingOrders && pendingOrders.length > 0 && (
-            <section className="dashboard-orders" aria-labelledby="dashboard-orders-title">
+          {(!pendingOrders || pendingOrders.length > 0) && (
+            <section className="dashboard-orders" aria-labelledby="dashboard-orders-title" aria-busy={ordersResult.status === 'loading'}>
               <h2 id="dashboard-orders-title" className="section-title">待处理工单</h2>
-              <ul id="dashboard-order-list">
-                {(showAllOrders ? pendingOrders : pendingOrders.slice(0, ORDER_PREVIEW_LIMIT)).map(order => (
-                  <li key={order.id}>
-                    <Link href={`/orders/${order.id}`} className="dashboard-order-link pressable">
-                      <span className="order-plate">{order.vehicle?.plateNumber || order.orderNo}</span>
-                      <span className="dashboard-order-status">{getOrderStatusLabel(order.status)}</span>
-                      <ChevronRight size={16} strokeWidth={1.7} aria-hidden="true" />
-                      <span className="dashboard-order-meta">
-                        {(order.vehicle?.brand || order.vehicle?.model) && <span>{order.vehicle.brand} {order.vehicle.model}</span>}
-                        <time dateTime={order.createdAt}>进厂 {formatDateTime(order.createdAt)}</time>
-                      </span>
-                    </Link>
-                  </li>
-                ))}
-              </ul>
-              {pendingOrders.length > ORDER_PREVIEW_LIMIT && (
+              <SectionFeedback status={ordersResult.status} label="待处理工单" onRetry={retryOrders} />
+              {pendingOrders && (
+                <ul id="dashboard-order-list">
+                  {(showAllOrders ? pendingOrders : pendingOrders.slice(0, ORDER_PREVIEW_LIMIT)).map(order => (
+                    <li key={order.id}>
+                      <Link href={`/orders/${order.id}`} className="dashboard-order-link pressable">
+                        <span className="order-plate">{order.vehicle?.plateNumber || order.orderNo}</span>
+                        <span className="dashboard-order-status">{getOrderStatusLabel(order.status)}</span>
+                        <ChevronRight size={16} strokeWidth={1.7} aria-hidden="true" />
+                        <span className="dashboard-order-meta">
+                          {(order.vehicle?.brand || order.vehicle?.model) && <span>{order.vehicle.brand} {order.vehicle.model}</span>}
+                          <time dateTime={order.createdAt}>进厂 {formatDateTime(order.createdAt)}</time>
+                        </span>
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {pendingOrders && pendingOrders.length > ORDER_PREVIEW_LIMIT && (
                 <button type="button" className="dashboard-orders-more" aria-controls="dashboard-order-list"
                   aria-expanded={showAllOrders} onClick={() => setShowAllOrders(shown => !shown)}>
                   {showAllOrders ? '收起' : `展开其余 ${pendingOrders.length - ORDER_PREVIEW_LIMIT} 单`}
@@ -252,11 +288,11 @@ export default function HomePage() {
             </section>
           )}
 
-          {showFinancialPanel && (
+          {stats && showFinancialPanel && (
             <div className="dashboard-financial">
               {stats.unpaidAmount > 0 && (
                 <button type="button" className="unpaid-panel" onClick={() => router.push('/stats')}>
-                  <span>挂账未收</span>
+                  <span>待收合计</span>
                   <span className="amount">¥{fenToYuan(stats.unpaidAmount)}</span>
                   <ChevronRight size={18} aria-hidden="true" />
                 </button>
@@ -266,10 +302,11 @@ export default function HomePage() {
           )}
 
           {/* 提醒使用连续列表，与数字概要区分层级 */}
-          {pendingReminders && pendingReminders.length > 0 && (
-            <section className="reminders-panel">
-              <div className="section-title">待办提醒</div>
-              {pendingReminders.map(item => (
+          {(!pendingReminders || pendingReminders.length > 0) && (
+            <section className="reminders-panel" aria-labelledby="dashboard-reminders-title" aria-busy={remindersResult.status === 'loading'}>
+              <h2 id="dashboard-reminders-title" className="section-title">待办提醒</h2>
+              <SectionFeedback status={remindersResult.status} label="待办提醒" onRetry={retryReminders} />
+              {pendingReminders?.map(item => (
                 <Cell
                   key={item.id}
                   className="reminder-work-row"

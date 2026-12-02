@@ -1,14 +1,16 @@
 // 全部业务接口（与旧 client/src/api/index.ts 一一对应，字段语义不变）
 // 返回结构类型见 lib/types.ts
-import { http } from './api-client'
+import { http, type RequestOptions } from './api-client'
 import type {
   Customer, Vehicle, WorkOrder, Reminder, DashboardStats, StatsData, Settlement, Payment,
   RepairItem, RepairLog, AdditionalItem, FormPayload, VehicleLicenseOcrResult, PlateOcrResult,
   LastQuoteData
 } from './types'
 
+type ErrorFeedbackOptions = Pick<RequestOptions, 'skipToast'>
+
 // 工作台统计
-export const getDashboard = () => http.get<DashboardStats>('/dashboard')
+export const getDashboard = (options?: ErrorFeedbackOptions) => http.get<DashboardStats>('/dashboard', options)
 
 // 统计报表
 export const getStats = () => http.get<StatsData>('/stats')
@@ -27,8 +29,8 @@ export const getVehicle = (id: number) => http.get<Vehicle>(`/vehicles/${id}`)
 export const createVehicle = (data: FormPayload) => http.post<Vehicle>('/vehicles', data)
 
 // 工单
-export const getOrders = (params?: { status?: string; keyword?: string }) =>
-  http.get<WorkOrder[]>('/orders', { params })
+export const getOrders = (params?: { status?: string; keyword?: string }, options?: ErrorFeedbackOptions) =>
+  http.get<WorkOrder[]>('/orders', { ...options, params })
 export const getOrder = (id: number) => http.get<WorkOrder>(`/orders/${id}`)
 export const createOrder = (data: FormPayload) => http.post<WorkOrder>('/orders', data)
 export const updateOrderStatus = (id: number, status: string, data?: FormPayload) =>
@@ -79,8 +81,8 @@ export const addPayment = (settlementId: number, data: FormPayload) =>
 export const deliverOrder = (id: number, data: FormPayload) => http.post(`/orders/${id}/deliver`, data)
 
 // 提醒
-export const getReminders = (params?: { status?: string; type?: string }) =>
-  http.get<Reminder[]>('/reminders', { params })
+export const getReminders = (params?: { status?: string; type?: string }, options?: ErrorFeedbackOptions) =>
+  http.get<Reminder[]>('/reminders', { ...options, params })
 export const updateReminder = (id: number, data: FormPayload) =>
   http.patch(`/reminders/${id}`, data)
 

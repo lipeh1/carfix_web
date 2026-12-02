@@ -18,7 +18,7 @@ export const GET = withAuth(async () => {
 
   const monthlyRevenue = monthPayments.reduce((sum, p) => sum + p.amount, 0)
 
-  // 挂账总额 = 所有未结清的 actualAmount - paidAmount
+  // 待收合计包含所有未结清结算单的剩余应收。
   const unpaidSettlements = await prisma.settlement.findMany({ where: { status: 'unpaid' } })
   const unpaidAmount = unpaidSettlements.reduce((sum, s) => sum + (s.actualAmount - s.paidAmount), 0)
 
