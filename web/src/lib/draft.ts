@@ -5,10 +5,11 @@
 const PREFIX = 'carweb:draft:'
 
 // 保存草稿（覆盖式）
-export function saveDraft(key: string, data: Record<string, unknown>): void {
+export function saveDraft(key: string, data: Record<string, unknown>): boolean {
   try {
     localStorage.setItem(PREFIX + key, JSON.stringify({ t: Date.now(), data }))
-  } catch { /* 隐私模式/容量满时静默 */ }
+    return true
+  } catch { return false }
 }
 
 // 读取草稿数据，无草稿返回 null

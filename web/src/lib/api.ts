@@ -31,7 +31,7 @@ export const createVehicle = (data: FormPayload) => http.post<Vehicle>('/vehicle
 // 工单
 export const getOrders = (params?: { status?: string; keyword?: string }, options?: ErrorFeedbackOptions) =>
   http.get<WorkOrder[]>('/orders', { ...options, params })
-export const getOrder = (id: number) => http.get<WorkOrder>(`/orders/${id}`)
+export const getOrder = (id: number, options?: Pick<RequestOptions, 'skipToast' | 'fresh'>) => http.get<WorkOrder>(`/orders/${id}`, options)
 export const createOrder = (data: FormPayload) => http.post<WorkOrder>('/orders', data)
 export const updateOrderStatus = (id: number, status: string, data?: FormPayload) =>
   http.patch(`/orders/${id}/status`, { status, ...data })
@@ -43,8 +43,8 @@ export const updateCheckin = (orderId: number, data: FormPayload) =>
 
 // 报价
 export const getQuote = (orderId: number) => http.get<RepairItem[]>(`/orders/${orderId}/quote`)
-export const saveQuote = (orderId: number, data: FormPayload) =>
-  http.post(`/orders/${orderId}/quote`, data)
+export const saveQuote = (orderId: number, data: FormPayload, options?: ErrorFeedbackOptions) =>
+  http.post<{ success: boolean; total: number }>(`/orders/${orderId}/quote`, data, options)
 export const confirmQuote = (orderId: number, confirmed: boolean) =>
   http.post(`/orders/${orderId}/quote/confirm`, { confirmed })
 // 这辆车上次已完成工单的报价项目（复制上次项目）

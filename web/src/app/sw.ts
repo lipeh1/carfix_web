@@ -3,7 +3,7 @@
 /// <reference lib="webworker" />
 import { defaultCache } from '@serwist/next/worker'
 import type { PrecacheEntry } from 'serwist'
-import { Serwist } from 'serwist'
+import { NetworkOnly, Serwist } from 'serwist'
 
 declare const self: ServiceWorkerGlobalScope & {
   // Serwist 构建时注入的预缓存清单
@@ -15,7 +15,12 @@ const serwist = new Serwist({
   skipWaiting: true,
   clientsClaim: true,
   navigationPreload: true,
-  runtimeCaching: defaultCache,
+  // 核对报价、收款必须读实时工单，其余浏览操作继续沿用原有离线缓存。
+  runtimeCaching: [{
+    matcher: ({ sameOrigin, url, request }) => sameOrigin && /^\/api\/orders\/\d+$/.test(url.pathname) && request.cache === 'no-store',
+    method: 'GET',
+    handler: new NetworkOnly()
+  }, ...defaultCache],
   fallbacks: {
     entries: [
       {

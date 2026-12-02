@@ -5,6 +5,8 @@
 import { toast } from 'sonner'
 
 export interface RequestOptions {
+  /** 账务核对需要实时响应，离线缓存不能作为入账或保存回执 */
+  fresh?: boolean
   /** 查询参数 */
   params?: Record<string, string | number | undefined>
   /** 请求体：普通对象自动 JSON 序列化；FormData 原样提交（文件上传用） */
@@ -26,6 +28,15 @@ function qs(params?: RequestOptions['params']): string {
 // 未指定泛型时的返回类型：宽松 JSON 结构（调用方按需断言或用 api.ts 的具体泛型）
 type Json = Record<string, unknown>
 
+// 有明确的业务拒绝时允许修改输入；超时、断网和网关错误需先核对此次写入。
+export class ApiResponseError extends Error {
+  constructor(message: string, readonly status: number) { super(message) }
+}
+
+export function isRejectedRequest(error: unknown): error is ApiResponseError {
+  return error instanceof ApiResponseError && error.status >= 400 && error.status < 500 && error.status !== 408
+}
+
 export async function request<T = Json>(
   method: string,
   url: string,
@@ -38,6 +49,7 @@ export async function request<T = Json>(
     const isForm = opts.body instanceof FormData
     const res = await fetch(`/api${url}${qs(opts.params)}`, {
       method,
+      cache: opts.fresh ? 'no-store' : undefined,
       signal: controller.signal,
       headers: opts.body !== undefined && !isForm ? { 'Content-Type': 'application/json' } : undefined,
       body:
@@ -60,10 +72,10 @@ export async function request<T = Json>(
       // 会话失效：静默跳转登录页（登录页自身的 401 由页面提示）
       if (res.status === 401 && window.location.pathname !== '/login') {
         window.location.replace('/login')
-        throw new Error(message)
+        throw new ApiResponseError(message, res.status)
       }
       if (!opts.skipToast) toast(message) // 纯文字 toast，错误语义由文案表达
-      throw new Error(message)
+      throw new ApiResponseError(message, res.status)
     }
     return data as T
   } catch (e) {

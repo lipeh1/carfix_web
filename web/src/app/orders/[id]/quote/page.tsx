@@ -1,7 +1,7 @@
 'use client'
 
 // 检测报价编辑器：工时/配件两组条目 + 常用预设/小保养模板/复制上次 + 草稿（自旧 Quote.vue 移植）
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useParams, useRouter } from 'next/navigation'
 import { toast } from 'sonner'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
@@ -14,8 +14,8 @@ import { useConfirm } from '@/components/mobile/ConfirmProvider'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
-import { Loader2 } from 'lucide-react'
 import { getOrder, saveQuote, getLastQuote } from '@/lib/api'
+import { isRejectedRequest } from '@/lib/api-client'
 import type { WorkOrder } from '@/lib/types'
 import { fenToYuan, yuanToFen } from '@/lib/money'
 import { saveDraft, loadDraft, clearDraft } from '@/lib/draft'
@@ -29,6 +29,29 @@ interface QuoteItem {
   unitPrice: string
   subtotal: number
 }
+
+type QuoteDraft = { inspection: string; discount: string; items: QuoteItem[]; awaitingReceipt?: boolean }
+type QuotePhase = 'loading' | 'loadError' | 'editing' | 'saving' | 'checking' | 'unknown' | 'different' | 'matched' | 'locked'
+
+function readQuote(order: WorkOrder): QuoteDraft {
+  return {
+    inspection: order.inspection || '',
+    discount: fenToYuan(order.discount),
+    items: (order.repairItems ?? []).filter(i => i.source === 'quote').map(i => ({
+      _id: String(i.id), type: i.type as QuoteItem['type'], name: i.name,
+      quantity: String(i.quantity), unitPrice: fenToYuan(i.unitPrice), subtotal: i.subtotal / 100
+    }))
+  }
+}
+
+// 数据库回读顺序可能不同。按项目内容逐项对比，保留同名明细的重复次数。
+function sameQuote(a: QuoteDraft, b: QuoteDraft) {
+  const rows = (d: QuoteDraft) => d.items.map(i => JSON.stringify([i.type, i.name, Number(i.quantity), yuanToFen(i.unitPrice)])).sort()
+  return a.inspection === b.inspection && yuanToFen(a.discount) === yuanToFen(b.discount)
+    && JSON.stringify(rows(a)) === JSON.stringify(rows(b))
+}
+
+const canEdit = (order: WorkOrder) => ['pending_inspection', 'pending_quote'].includes(order.status)
 
 // 常用项目预设
 const PRESETS = {
@@ -74,10 +97,13 @@ const formatAmount = (n: number | string) => Number(n || 0).toFixed(2)
 
 export default function QuotePage() {
   const { id } = useParams<{ id: string }>()
+  return <QuoteEditor key={id} orderId={Number(id)} />
+}
+
+function QuoteEditor({ orderId }: { orderId: number }) {
   const router = useRouter()
   const confirm = useConfirm()
   const reduceMotion = useReducedMotion()
-  const orderId = Number(id)
 
   // 报价表单草稿键（按工单隔离）
   const DRAFT_KEY = 'quote:' + orderId
@@ -85,12 +111,13 @@ export default function QuotePage() {
   const [inspection, setInspection] = useState('')
   const [discount, setDiscount] = useState('0')
   const [items, setItems] = useState<QuoteItem[]>([])
-  const [saving, setSaving] = useState(false)
+  const [phase, setPhase] = useState<QuotePhase>('loading')
+  const [readAttempt, setReadAttempt] = useState(0)
+  const [message, setMessage] = useState('')
+  const sending = useRef(false)
   const [showItemPicker, setShowItemPicker] = useState(false)
   const [pickerTab, setPickerTab] = useState('service')
-  // 服务端数据是否已载入完成（之后再开始记录草稿）
-  const [loaded, setLoaded] = useState(false)
-  const [identity, setIdentity] = useState<Pick<WorkOrder, 'orderNo' | 'vehicle'> | null>(null)
+  const [order, setOrder] = useState<WorkOrder | null>(null)
 
   const serviceItems = items.filter(i => i.type === 'service')
   const partItems = items.filter(i => i.type === 'part')
@@ -140,7 +167,7 @@ export default function QuotePage() {
         return toast('这辆车还没有已完成的历史工单')
       }
       setItems(prev => {
-        const next = [...prev]
+        const next = prev.map(item => ({ ...item }))
         for (const it of data.items) {
           const existing = next.find(i => i.name === it.name && i.type === it.type)
           if (existing) {
@@ -166,7 +193,7 @@ export default function QuotePage() {
   // 小保养一键模板
   const applyMinorMaintenance = () => {
     setItems(prev => {
-      const next = [...prev]
+      const next = prev.map(item => ({ ...item }))
       for (const t of MINOR_MAINTENANCE) {
         const existing = next.find(i => i.name === t.name && i.type === t.type)
         if (existing) {
@@ -181,33 +208,56 @@ export default function QuotePage() {
     toast.success('已生成小保养项目，可调整数量价格')
   }
 
-  // 加载已有报价数据
-  const loadExistingQuote = useCallback(async () => {
-    try {
-      const order = await getOrder(orderId)
-      setIdentity({ orderNo: order.orderNo, vehicle: order.vehicle })
-      // 检测结果用独立的 inspection 字段回填（与客户诉求 complaint 是两回事）
-      setInspection(order.inspection || '')
-      // 回显报价时登记的优惠（接口返回分，输入为元）
-      setDiscount(fenToYuan(order.discount))
-      if (order.repairItems && order.repairItems.length > 0) {
-        // 只载入报价来源的项目：增项有独立的确认流程，
-        // 若混入编辑列表，再次保存报价会重建出重复项目，造成双重计费
-        const quoteItems = order.repairItems.filter(i => i.source === 'quote')
-        setItems(quoteItems.map(item => ({
-          _id: genId(),
-          type: item.type as 'service' | 'part',
-          name: item.name,
-          quantity: String(item.quantity),
-          unitPrice: fenToYuan(item.unitPrice),
-          subtotal: item.subtotal / 100
-        })))
+  function fillForm(draft: QuoteDraft) {
+    setInspection(draft.inspection)
+    setDiscount(draft.discount)
+    setItems(draft.items)
+  }
+
+  // 读取工单成功后才开放编辑；等待回执的草稿优先核对，刷新也走同一条路径。
+  useEffect(() => {
+    let active = true
+    const draft = loadDraft<QuoteDraft>(DRAFT_KEY)
+    async function read() {
+      try {
+        const fresh = await getOrder(orderId, { skipToast: true, fresh: true })
+        if (!active) return
+        if (fresh?.id !== orderId || !Array.isArray(fresh.repairItems)) throw new Error('工单报价不完整')
+        const saved = readQuote(fresh)
+        setOrder(fresh)
+        if (draft?.awaitingReceipt) {
+          fillForm(draft)
+          if (fresh.status !== 'pending_inspection' && sameQuote(saved, draft)) {
+            clearDraft(DRAFT_KEY)
+            setPhase('matched')
+          } else {
+            setPhase('different')
+          }
+          return
+        }
+        fillForm(saved)
+        if (!canEdit(fresh)) {
+          setPhase('locked')
+          return
+        }
+        if (draft?.items && !sameQuote(draft, saved)) {
+          const restore = await confirm({ title: '恢复草稿', message: '检测到未提交的报价内容，是否恢复？' })
+          if (!active) return
+          if (restore) fillForm(draft)
+          else clearDraft(DRAFT_KEY)
+        }
+        setPhase('editing')
+      } catch {
+        if (active) setPhase(draft?.awaitingReceipt ? 'unknown' : 'loadError')
       }
-    } catch { /* 静默 */ }
-  }, [orderId])
+    }
+    void read()
+    return () => { active = false }
+  }, [orderId, DRAFT_KEY, readAttempt, confirm])
 
   // 保存报价
   const saveQuoteHandler = async () => {
+    if (phase !== 'editing' || !order || sending.current) return
     if (items.length === 0) {
       return toast('请至少添加一个维修项目')
     }
@@ -223,10 +273,18 @@ export default function QuotePage() {
     if (invalid) {
       return toast('请填写完整的项目名称和单价')
     }
+    if (!Number.isFinite(Number(discount)) || Number(discount) < 0) return toast('请输入有效的优惠金额')
 
-    setSaving(true)
+    const draft = { inspection, discount, items }
+    if (!saveDraft(DRAFT_KEY, { ...draft, awaitingReceipt: true })) {
+      return setMessage('浏览器无法保留本次报价草稿。请允许本地存储后再提交。')
+    }
+    sending.current = true
+    setPhase('saving')
+    setMessage('')
     try {
-      await saveQuote(orderId, {
+      const receipt = await saveQuote(orderId, {
+        expectedUpdatedAt: order.updatedAt,
         items: items.map(i => ({
           type: i.type,
           name: i.name,
@@ -235,7 +293,8 @@ export default function QuotePage() {
         })),
         inspection,
         discount: yuanToFen(discount)
-      })
+      }, { skipToast: true })
+      if (!receipt?.success) throw new Error('报价回执待核对')
       toast.success('报价单已生成')
       clearDraft(DRAFT_KEY)
       // 有来路才返回；直接打开本页 URL（无历史）时落到工单详情，避免把用户退出站点
@@ -244,44 +303,29 @@ export default function QuotePage() {
       } else {
         router.replace(`/orders/${orderId}`)
       }
-    } catch { /* 已拦截 */ } finally {
-      setSaving(false)
+    } catch (error) {
+      if (isRejectedRequest(error) && error.status !== 409) {
+        saveDraft(DRAFT_KEY, draft)
+        setMessage(error.message)
+        setPhase('editing')
+      } else {
+        setPhase('checking')
+        setReadAttempt(n => n + 1)
+      }
+    } finally {
+      sending.current = false
     }
   }
 
-  // 表单变化即存草稿（400ms 防抖，项目列表一并保存，金额为页面元单位）
   useEffect(() => {
-    const t = setTimeout(() => {
-      // 已载入服务端数据前不存草稿，避免用空表单覆盖有意义的草稿
-      if (!loaded) return
-      // 无实质内容判定：没有项目、没有检测描述、优惠为 0——不落草稿
-      const empty = items.length === 0 && !inspection.trim() && !(Number(discount) > 0)
-      if (empty) return
-      saveDraft(DRAFT_KEY, { inspection, discount, items })
+    if (phase !== 'editing' || !order) return
+    const draft = { inspection, discount, items }
+    const timer = setTimeout(() => {
+      if (sameQuote(draft, readQuote(order))) clearDraft(DRAFT_KEY)
+      else saveDraft(DRAFT_KEY, draft)
     }, 400)
-    return () => clearTimeout(t)
-  }, [inspection, discount, items, loaded, DRAFT_KEY])
-
-  // 首次进入：先载入服务端数据，再询问是否恢复草稿
-  useEffect(() => {
-    ;(async () => {
-      await loadExistingQuote()
-      setLoaded(true)
-      // 恢复弹窗只认「真有项目」的草稿：只有描述/优惠数字的草稿价值低，
-      // 弹确认框反而挡操作；顺手清掉这类垃圾草稿
-      const d = loadDraft<{ inspection: string; discount: string; items: QuoteItem[] }>(DRAFT_KEY)
-      if (d && (d.items?.length || 0) > 0) {
-        if (await confirm({ title: '恢复草稿', message: '检测到未提交的报价内容，是否恢复？' })) {
-          setInspection(d.inspection || '')
-          setDiscount(d.discount || '0')
-          setItems((d.items || []).map(i => ({ ...i })))
-        }
-      } else if (d && (d.items?.length || 0) === 0) {
-        clearDraft(DRAFT_KEY)
-      }
-    })()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+    return () => clearTimeout(timer)
+  }, [inspection, discount, items, phase, order, DRAFT_KEY])
 
   // 仅项目增删提供短反馈；既有内容不重复进场，减弱动态时立即更新
   const renderItem = (item: QuoteItem, placeholder: string) => (
@@ -344,18 +388,56 @@ export default function QuotePage() {
     </motion.div>
   )
 
+  if (phase !== 'editing') {
+    const saved = order && ['different', 'matched', 'locked'].includes(phase) ? readQuote(order) : null
+    const statusText: Record<Exclude<QuotePhase, 'editing'>, string> = {
+      loading: '正在读取工单报价…', loadError: '报价读取失败，请重新读取后再编辑。',
+      saving: '正在保存报价…', checking: '正在核对工单上的报价…',
+      unknown: '保存结果暂时无法确认，草稿已保留。',
+      different: '当前工单与本次草稿不同，请核对已保存的明细。',
+      matched: '已核对，本次报价已保存。', locked: '当前工单已结束报价，可查看已保存的明细。'
+    }
+    return <div className="quote-page">
+      <NavBar title="检测报价" />
+      <div className="page-content">
+        <section className="card flex flex-col gap-3">
+          <p role="status">{statusText[phase]}</p>
+          {saved && order && <>
+            <h2 className="section-title">{order.vehicle?.plateNumber || order.orderNo} · 工单报价</h2>
+            {saved.inspection && <p>{saved.inspection}</p>}
+            {saved.items.map(i => <Cell key={i._id} title={i.name} label={i.quantity + ' × ¥' + i.unitPrice}
+              right={<span className="font-mono">¥{formatAmount(i.subtotal)}</span>} />)}
+            <p className="text-muted">优惠 <span className="font-mono">¥{saved.discount}</span></p>
+            <p>优惠后应收 <strong className="font-mono">¥{fenToYuan(Math.max(0, (order.quoteAmount ?? 0) - order.discount))}</strong></p>
+          </>}
+          {['loadError', 'unknown', 'different'].includes(phase) &&
+            <Button onClick={() => {
+              setPhase(phase === 'loadError' ? 'loading' : 'checking')
+              setReadAttempt(n => n + 1)
+            }}>{phase === 'loadError' ? '重新读取' : '核对已保存报价'}</Button>}
+          {phase === 'different' && order && canEdit(order) &&
+            <Button variant="outline" onClick={() => {
+              saveDraft(DRAFT_KEY, { inspection, discount, items })
+              setPhase('editing')
+            }}>继续编辑草稿</Button>}
+          {saved && <Button variant="outline" onClick={() => router.replace(`/orders/${orderId}`)}>返回工单</Button>}
+        </section>
+      </div>
+    </div>
+  }
+
   return (
     <div className="quote-page">
       <NavBar title="检测报价" />
 
       <div className="quote-layout">
         <div className="quote-main">
-          {identity && (
+          {order && (
             <header className="quote-identity">
-              <strong className="order-plate">{identity.vehicle?.plateNumber || identity.orderNo}</strong>
+              <strong className="order-plate">{order.vehicle?.plateNumber || order.orderNo}</strong>
               <div className="identity-meta">
-                {(identity.vehicle?.brand || identity.vehicle?.model) && <span>{identity.vehicle.brand} {identity.vehicle.model}</span>}
-                {identity.vehicle?.plateNumber && <span className="font-mono">{identity.orderNo}</span>}
+                {(order.vehicle?.brand || order.vehicle?.model) && <span>{order.vehicle.brand} {order.vehicle.model}</span>}
+                {order.vehicle?.plateNumber && <span className="font-mono">{order.orderNo}</span>}
               </div>
             </header>
           )}
@@ -449,8 +531,8 @@ export default function QuotePage() {
             <span>应收金额</span>
             <span>¥{formatAmount(finalAmount)}</span>
           </div>
-          <Button className="h-11 w-full" disabled={saving} onClick={saveQuoteHandler}>
-            {saving && <Loader2 className="animate-spin" />}
+          {message && <p role="alert" className="col-span-full">{message}</p>}
+          <Button className="h-11 w-full" onClick={saveQuoteHandler}>
             生成报价单
           </Button>
         </aside>
