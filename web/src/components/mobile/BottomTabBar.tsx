@@ -43,6 +43,8 @@ export default function BottomTabBar() {
   const contact = useMotionValue(0)
   const lensMovement = useTabLensMotion(position, contact)
   const currentPreview = preview?.path === pathname ? preview : null
+  // 路由抵达后丢弃出发页的拖动预览，浏览器后退时不能再次命中它。
+  if (preview && !currentPreview) setPreview(null)
   const selectedIndex = currentPreview?.index ?? activeIndex
   const dragging = currentPreview?.dragging ?? false
 

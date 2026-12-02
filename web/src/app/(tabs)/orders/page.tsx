@@ -30,10 +30,9 @@ const TABS = [
 ]
 
 function OrdersPageInner() {
-  // 支持 /orders?status=xxx 直达指定状态（首页概览数字跳转入口）
+  // 工作台直达、刷新和历史导航都以地址中的工单状态为准。
   const queryStatus = useSearchParams().get('status') ?? ''
-
-  const [activeTab, setActiveTab] = useState(TABS.some(t => t.value === queryStatus) ? queryStatus : '')
+  const activeTab = TABS.some(tab => tab.value === queryStatus) ? queryStatus : ''
   const [keyword, setKeyword] = useState('')
   const read = useCallback(() => getOrders({ status: activeTab, keyword }), [activeTab, keyword])
   const { rows: orders, phase, refresh: loadOrders } = useListView(read)
@@ -41,6 +40,14 @@ function OrdersPageInner() {
   const filtered = Boolean(activeTab || keyword)
   const empty = phase === 'ready' && orders.length === 0
   const checkin = <Button asChild className="list-create"><Link href="/checkin"><Plus size={16} />新建接车</Link></Button>
+
+  function selectStatus(status: string) {
+    const url = new URL(window.location.href)
+    if (status) url.searchParams.set('status', status)
+    else url.searchParams.delete('status')
+    // 筛选只更新当前历史条目，从工单返回仍能一步回到工作台。
+    window.history.replaceState(null, '', url)
+  }
 
   return (
     <div className="page-container page-frame">
@@ -67,7 +74,7 @@ function OrdersPageInner() {
         </button>
       </div>
 
-      <ScrollTabs tabs={TABS} value={activeTab} onChange={setActiveTab} />
+      <ScrollTabs tabs={TABS} value={activeTab} onChange={selectStatus} />
 
       <PullToRefresh className="scroll-area" onRefresh={loadOrders}>
         <div className="page-content orders-list">
@@ -111,7 +118,7 @@ function OrdersPageInner() {
 
           {empty && (filtered ? (
             <Empty page description={keyword ? '没有匹配的工单' : '当前状态下没有工单'}>
-              <button className="inline-action" onClick={() => { setKeyword(''); setActiveTab('') }}>查看全部工单</button>
+              <button className="inline-action" onClick={() => { setKeyword(''); selectStatus('') }}>查看全部工单</button>
             </Empty>
           ) : (
             <Empty page description="还没有工单，来车时从这里登记">{checkin}</Empty>
