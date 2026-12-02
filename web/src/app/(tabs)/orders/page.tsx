@@ -4,14 +4,14 @@
 import { Suspense, useCallback, useState } from 'react'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
-import { ChevronRight, Plus, Search } from 'lucide-react'
+import { ChevronRight, Plus } from 'lucide-react'
 import NavBar from '@/components/mobile/NavBar'
 import Empty from '@/components/mobile/Empty'
+import ListSearch from '@/components/mobile/ListSearch'
 import ScrollTabs from '@/components/mobile/ScrollTabs'
 import { StatusBadge } from '@/components/mobile/Badge'
 import PullToRefresh from '@/components/mobile/PullToRefresh'
 import InfiniteScroll from '@/components/mobile/InfiniteScroll'
-import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { getOrders } from '@/lib/api'
 import { useListView } from '@/lib/useListView'
@@ -53,26 +53,13 @@ function OrdersPageInner() {
     <div className="page-container page-frame">
       <NavBar title="工单" back={false} right={(!empty || filtered) && checkin} />
 
-      {/* 搜索框 */}
-      <div className="orders-toolbar">
-        <div className="orders-search">
-          <Search size={17} strokeWidth={1.7} />
-          <Input
-            value={keyword}
-            placeholder="搜索工单号/车牌号/客户名/诉求"
-            aria-label="搜索工单号/车牌号/客户名/诉求"
-            onChange={e => setKeyword(e.target.value)}
-            onKeyDown={e => { if (e.key === 'Enter') void loadOrders() }}
-          />
-        </div>
-        <button
-          type="button"
-          className="pressable orders-search-action"
-          onClick={loadOrders}
-        >
-          搜索
-        </button>
-      </div>
+      <ListSearch
+        label="搜索工单号/车牌号/客户名/诉求"
+        value={keyword}
+        onValueChange={setKeyword}
+        onSearch={loadOrders}
+        showSubmit
+      />
 
       <ScrollTabs tabs={TABS} value={activeTab} onChange={selectStatus} />
 

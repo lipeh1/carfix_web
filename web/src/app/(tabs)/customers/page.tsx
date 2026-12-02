@@ -4,10 +4,11 @@
 import { useCallback, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { toast } from 'sonner'
-import { Plus, Search } from 'lucide-react'
+import { Plus } from 'lucide-react'
 import NavBar from '@/components/mobile/NavBar'
 import Cell from '@/components/mobile/Cell'
 import Empty from '@/components/mobile/Empty'
+import ListSearch from '@/components/mobile/ListSearch'
 import BottomSheet from '@/components/mobile/BottomSheet'
 import Field from '@/components/mobile/Field'
 import { Input } from '@/components/ui/input'
@@ -57,19 +58,12 @@ export default function CustomersPage() {
         right={(!empty || keyword) && addCustomer}
       />
 
-      {/* 搜索框 */}
-      <div className="orders-toolbar">
-        <div className="orders-search">
-          <Search size={17} strokeWidth={1.7} />
-          <Input
-            value={keyword}
-            placeholder="搜索姓名/电话"
-            aria-label="搜索姓名/电话"
-            onChange={e => setKeyword(e.target.value)}
-            onKeyDown={e => { if (e.key === 'Enter') void loadData() }}
-          />
-        </div>
-      </div>
+      <ListSearch
+        label="搜索姓名/电话"
+        value={keyword}
+        onValueChange={setKeyword}
+        onSearch={loadData}
+      />
 
       <div className="page-content scroll-area">
         {/* 首次加载骨架：与客户行信息结构对应 */}
