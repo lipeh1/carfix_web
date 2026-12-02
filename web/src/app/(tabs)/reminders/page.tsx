@@ -1,14 +1,15 @@
 'use client'
 
-// 提醒列表：3 状态 tabs + 详情弹窗 + 标记已提醒（自旧 Reminders.vue 移植）
+// 提醒列表：按提醒状态筛选、查看详情并记录跟进结果。
 import { useCallback, useState } from 'react'
+import { SegmentedControl } from 'glisse'
+import 'glisse/styles.css'
 import { toast } from 'sonner'
 import NavBar from '@/components/mobile/NavBar'
 import Cell from '@/components/mobile/Cell'
 import Empty from '@/components/mobile/Empty'
 import BottomSheet from '@/components/mobile/BottomSheet'
 import Field from '@/components/mobile/Field'
-import ScrollTabs from '@/components/mobile/ScrollTabs'
 import { Badge } from '@/components/mobile/Badge'
 import { Textarea } from '@/components/ui/textarea'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
@@ -66,7 +67,15 @@ export default function RemindersPage() {
   return (
     <div className="page-container page-frame">
       <NavBar title="提醒" back={false} />
-      <ScrollTabs tabs={TABS} value={activeTab} onChange={setActiveTab} />
+      <div className="scroll-tabs reminder-filters">
+        <SegmentedControl
+          aria-label="提醒状态"
+          items={TABS}
+          value={activeTab}
+          onValueChange={setActiveTab}
+          size="lg"
+        />
+      </div>
 
       <div className="page-content scroll-area">
         {/* 首次加载骨架：与提醒行信息结构对应 */}

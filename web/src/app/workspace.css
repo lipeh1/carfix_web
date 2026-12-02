@@ -163,6 +163,18 @@
 }
 .scroll-tab[aria-pressed='true'] { color: var(--ink); font-weight: 600; border-bottom-color: var(--primary); }
 
+.reminder-filters {
+  --lg-ring: var(--ring);
+  --lg-segment-track: var(--surface-2);
+  --lg-segment-label: var(--ink);
+  padding-block: 8px;
+  overflow: visible;
+}
+/* 每个选项单独接收上下各 4px 的触摸，保留分段控件原有的滑块尺寸。 */
+.reminder-filters [role='radio']::after {
+  content: ''; position: absolute; inset: -4px 0;
+}
+
 /* 状态标签保留文字含义，以小圆点和低对比底色辅助扫读 */
 .status-badge { display: inline-flex; align-items: center; flex-shrink: 0; gap: 6px; border-radius: 4px; padding: 4px 8px; font-size: 12px; line-height: 16px; font-weight: 500; white-space: nowrap; }
 .status-badge::before { content: ''; width: 4px; height: 4px; background: currentColor; }
